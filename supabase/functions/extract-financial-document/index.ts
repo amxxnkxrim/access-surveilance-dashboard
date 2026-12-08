@@ -198,8 +198,8 @@ Deno.serve(async (request) => {
       if (!question || question.length > 1000) {
         return jsonResponse(400, { error: 'Enter a question of 1,000 characters or fewer.' })
       }
-      if (typeof metrics !== 'object' || metrics === null || Array.isArray(metrics) || JSON.stringify(metrics).length > 12_000) {
-        return jsonResponse(400, { error: 'The financial summary is missing or too large.' })
+      if (typeof metrics !== 'object' || metrics === null || Array.isArray(metrics) || JSON.stringify(metrics).length > 48_000) {
+        return jsonResponse(400, { error: 'The business records are missing or too large.' })
       }
 
       const history = Array.isArray(body.history)
@@ -210,12 +210,13 @@ Deno.serve(async (request) => {
         )
         : []
       const prompt = [
-        'You are a concise, practical small-business performance advisor.',
-        'Use only the supplied financial summary. Do not invent missing costs, revenue, or causes.',
+        'You are a concise, practical small-business assistant.',
+        'Use only the supplied financial summary and equipment records. Do not invent amounts, locations, dates, or causes.',
         'Profit figures have already been calculated by the app; do not alter them. Explain trends and suggest specific questions or actions to review.',
-        'Invoiced revenue excludes VAT; cash received is recorded payments; recorded expenses may be incomplete.',
+        'Amounts are in South African Rand (ZAR). Invoiced revenue excludes VAT; expense totals include VAT, with ex-VAT subtotal and VAT supplied separately. Cash received is recorded payments; recorded expenses may be incomplete.',
+        'For equipment questions, report the matching item and its recorded installation address, date, and job reference. If no matching record is supplied, say so.',
         'This is informational business feedback, not accounting, tax, legal, or investment advice.',
-        `Financial summary: ${JSON.stringify(metrics)}`,
+        `Business records: ${JSON.stringify(metrics)}`,
         history.length ? `Recent conversation:\n${history.join('\n')}` : '',
         `Current question: ${question}`,
       ].filter(Boolean).join('\n\n')
@@ -232,16 +233,16 @@ Deno.serve(async (request) => {
         ) as Response
       } catch (error) {
         if (error instanceof DOMException && error.name === 'TimeoutError') {
-          return jsonResponse(504, { error: 'The advisor took too long to respond. Try again with a shorter question.' })
+          return jsonResponse(504, { error: 'The chatbot took too long to respond. Try again with a shorter question.' })
         }
         throw error
       }
-      if (!adviceResponse.ok) return jsonResponse(502, { error: 'Gemini could not provide business advice. Try again shortly.' })
+      if (!adviceResponse.ok) return jsonResponse(502, { error: 'Gemini could not answer this question. Try again shortly.' })
 
       const adviceResult = await adviceResponse.json()
       const answer = adviceResult.candidates?.[0]?.content?.parts?.find((part: { text?: string }) => typeof part.text === 'string')?.text
       if (typeof answer !== 'string' || !answer.trim()) {
-        return jsonResponse(502, { error: 'The advisor returned no answer. Try asking again.' })
+        return jsonResponse(502, { error: 'The chatbot returned no answer. Try asking again.' })
       }
       return jsonResponse(200, { answer: answer.trim() })
     }
@@ -266,7 +267,7 @@ Deno.serve(async (request) => {
       'Return subtotal, VAT, and total as numeric values without currency symbols; use 0 when a value is absent.',
       `For expenseCategory choose one of: ${expenseCategories.join(', ')}.`,
       'Classify wages/labour as Wages, fuel/petrol/diesel as Fuel, camera purchases as Cameras, and pipe sizes as 20mm pipe or 25mm pipe when identifiable.',
-      'Extract every purchased or supplied line item separately.',
+      'Extract every purchased or supplied line item separately. Return lineTotal as the printed amount for that line; the app reconciles line amounts with the document subtotal and adds the extracted VAT.',
       'For each line item return itemName, quantity, unitPrice, lineTotal, expenseCategory, equipmentCategory, manufacturer, model, and serialNumber.',
       'Quantity and unitPrice must be actual printed values. If unitPrice is absent, calculate it only from a readable quantity and line total.',
       'Do not guess unreadable values; use 0 or an empty string.',

@@ -2268,6 +2268,8 @@ function JobExpenseEntrySheet({ job }: { job: Job }) {
     item.itemName && Number.isFinite(item.quantity) && item.quantity > 0
     && Number.isFinite(item.unitPrice) && item.unitPrice > 0 && Number.isFinite(item.amount) && item.amount > 0,
   )
+  const sheetSubtotal = preparedItems.reduce((total, item) => total + (item.subtotal > 0 ? item.subtotal : 0), 0)
+  const sheetVat = preparedItems.reduce((total, item) => total + (item.vatAmount > 0 ? item.vatAmount : 0), 0)
   const sheetTotal = preparedItems.reduce((total, item) => total + (item.amount > 0 ? item.amount : 0), 0)
 
   const updateItem = (id: string, updates: Partial<ExpenseEntryLine>) => {
@@ -2371,22 +2373,27 @@ function JobExpenseEntrySheet({ job }: { job: Job }) {
           model: extraction.model,
           serialNumber: extraction.serialNumber,
         }]
+      const receiptSubtotal = extraction.subtotal > 0
+        ? extraction.subtotal
+        : Math.max(0, extraction.total - extraction.vat)
+      const extractedLineTotals = extractedLines.map((line) => {
+        const quantity = line.quantity > 0 ? line.quantity : 1
+        return line.lineTotal > 0 ? line.lineTotal : line.unitPrice * quantity
+      })
+      const extractedLineTotal = extractedLineTotals.reduce((sum, amount) => sum + amount, 0)
+      const lineSubtotalScale = extractedLineTotal > 0
+        ? receiptSubtotal / extractedLineTotal
+        : 1
+      const receiptVatRate = receiptSubtotal > 0 && extraction.vat > 0
+        ? Math.min(100, Math.round(extraction.vat / receiptSubtotal * 10000) / 100)
+        : 0
 
-      setItems(extractedLines.map((line) => {
+      setItems(extractedLines.map((line, index) => {
         const lineCategory = expenseCategories.find((item) =>
           item.toLocaleLowerCase() === line.expenseCategory.toLocaleLowerCase(),
         ) ?? category
         const quantity = line.quantity > 0 ? line.quantity : 1
-        const receiptSubtotal = extraction.subtotal > 0 ? extraction.subtotal : extractedLines.reduce((sum, entry) => sum + (entry.lineTotal > 0 ? entry.lineTotal : 0), 0)
-        const receiptVatRate = receiptSubtotal > 0 && extraction.vat > 0
-          ? Math.round(extraction.vat / receiptSubtotal * 10000) / 100
-          : (extraction.vat > 0 ? 15 : 0)
-        const printedLineTotal = line.lineTotal > 0
-          ? line.lineTotal
-          : (line.unitPrice > 0 ? line.unitPrice * quantity : 0)
-        const lineSubtotal = receiptVatRate > 0
-          ? Math.round(printedLineTotal / (1 + receiptVatRate / 100) * 100) / 100
-          : printedLineTotal
+        const lineSubtotal = Math.round(extractedLineTotals[index] * lineSubtotalScale * 100) / 100
         const unitPrice = quantity > 0 ? lineSubtotal / quantity : 0
         return {
           id: createReference('expense-line'),
@@ -2515,7 +2522,11 @@ function JobExpenseEntrySheet({ job }: { job: Job }) {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
-          <p className="text-lg font-semibold text-slate-900">Sheet total: {formatCurrency(sheetTotal)}</p>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-right text-sm">
+            <p className="text-slate-600">Subtotal: <span className="font-semibold text-slate-900">{formatCurrency(sheetSubtotal)}</span></p>
+            <p className="text-slate-600">VAT: <span className="font-semibold text-slate-900">{formatCurrency(sheetVat)}</span></p>
+            <p className="text-lg font-semibold text-slate-900">Total incl. VAT: {formatCurrency(sheetTotal)}</p>
+          </div>
           <div className="flex flex-wrap gap-2">
             {isSaved
               ? <button type="button" onClick={() => {
@@ -3891,9 +3902,11 @@ function ProfitExpensesPage() {
   }))
   const [isExtracting, setIsExtracting] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  const [isGeneratingExpenseSheet, setIsGeneratingExpenseSheet] = useState(false)
   const [scanError, setScanError] = useState('')
   const [saveError, setSaveError] = useState('')
   const [saveSuccess, setSaveSuccess] = useState('')
+  const [expenseSheetError, setExpenseSheetError] = useState('')
   const [advisorQuestion, setAdvisorQuestion] = useState('')
   const [advisorMessages, setAdvisorMessages] = useState<AdvisorMessage[]>([])
   const [advisorError, setAdvisorError] = useState('')
@@ -3916,6 +3929,249 @@ function ProfitExpensesPage() {
   const customerOptions = [{ value: '', label: 'Select customer' }, ...appState.customers.map((customer) => ({ value: customer.id, label: customer.fullName }))]
   const jobOptions = [{ value: '', label: 'Select job' }, ...appState.jobs.map((job) => ({ value: job.id, label: `${job.jobReference} — ${job.customer}` }))]
   const selectedExpenseJob = appState.jobs.find((job) => job.id === expenseJobId)
+
+  const createExpenseSheet = async () => {
+    setExpenseSheetError('')
+    setIsGeneratingExpenseSheet(true)
+    try {
+      const logoResponse = await fetch(accessSurveillanceLogo)
+      if (!logoResponse.ok) throw new Error('The Access Surveillance logo could not be loaded.')
+      const svgObjectUrl = URL.createObjectURL(await logoResponse.blob())
+      let logoData: string
+      try {
+        const svgImage = new Image()
+        svgImage.src = svgObjectUrl
+        await svgImage.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = 1320
+        canvas.height = 340
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('The company logo could not be rendered.')
+        context.drawImage(svgImage, 0, 0, canvas.width, canvas.height)
+        logoData = canvas.toDataURL('image/png')
+      } finally {
+        URL.revokeObjectURL(svgObjectUrl)
+      }
+
+      const jobsById = new Map(appState.jobs.map((job) => [job.id, job]))
+      const expenses = [...appState.expenses]
+        .map((expense) => {
+          const job = jobsById.get(expense.jobId)
+          return {
+            ...expense,
+            client: job?.customer.trim() || 'Unassigned / unknown client',
+            jobReference: job?.jobReference || 'Unknown job',
+          }
+        })
+        .sort((a, b) => a.expenseDate.localeCompare(b.expenseDate) || a.client.localeCompare(b.client))
+
+      const totalSubtotal = expenses.reduce((sum, expense) => sum + expense.subtotal, 0)
+      const totalVat = expenses.reduce((sum, expense) => sum + expense.vat, 0)
+      const totalAmount = expenses.reduce((sum, expense) => sum + expense.amount, 0)
+      const categoryTotals = new Map<string, { count: number; subtotal: number; vat: number; total: number }>()
+      const clientTotals = new Map<string, { count: number; jobs: Set<string>; subtotal: number; vat: number; total: number }>()
+
+      for (const expense of expenses) {
+        const categoryTotal = categoryTotals.get(expense.category) ?? { count: 0, subtotal: 0, vat: 0, total: 0 }
+        categoryTotal.count += 1
+        categoryTotal.subtotal += expense.subtotal
+        categoryTotal.vat += expense.vat
+        categoryTotal.total += expense.amount
+        categoryTotals.set(expense.category, categoryTotal)
+
+        const clientTotal = clientTotals.get(expense.client) ?? { count: 0, jobs: new Set<string>(), subtotal: 0, vat: 0, total: 0 }
+        clientTotal.count += 1
+        if (expense.jobReference !== 'Unknown job') clientTotal.jobs.add(expense.jobReference)
+        clientTotal.subtotal += expense.subtotal
+        clientTotal.vat += expense.vat
+        clientTotal.total += expense.amount
+        clientTotals.set(expense.client, clientTotal)
+      }
+
+      const doc = new jsPDF()
+      const pageWidth = doc.internal.pageSize.getWidth()
+      const pageHeight = doc.internal.pageSize.getHeight()
+      const left = 14
+      const tableWidth = pageWidth - left * 2
+      const bottom = pageHeight - 18
+      const brandGreen = [37, 131, 72] as const
+      const brandRed = [197, 43, 50] as const
+      const ink = [39, 47, 51] as const
+      const line = [202, 216, 206] as const
+      const reportDate = format(new Date(), 'dd MMM yyyy')
+      const companyContact = [appState.companySettings.phone, appState.companySettings.email].filter(Boolean).join('  |  ')
+      let y = 0
+
+      const drawPageHeader = () => {
+        doc.addImage(logoData, 'PNG', left, 7, 62, 16)
+        doc.setFont('helvetica', 'bold')
+        doc.setFontSize(11)
+        doc.setTextColor(...ink)
+        doc.text('EQUIPMENT & EXPENSE', pageWidth - left, 12, { align: 'right' })
+        doc.text('ALLOCATION REPORT', pageWidth - left, 18, { align: 'right' })
+        doc.setFont('helvetica', 'normal')
+        doc.setFontSize(7)
+        doc.setTextColor(95, 105, 99)
+        if (companyContact) doc.text(companyContact, pageWidth - left, 24, { align: 'right', maxWidth: 112 })
+        doc.setDrawColor(...brandRed)
+        doc.setLineWidth(0.7)
+        doc.line(left, 29, pageWidth - left, 29)
+        doc.setFontSize(8)
+        doc.setTextColor(95, 105, 99)
+        doc.text(`All recorded job expenses  |  Prepared ${reportDate}`, left, 35)
+        y = 42
+      }
+
+      const startPage = () => {
+        doc.addPage()
+        drawPageHeader()
+      }
+
+      const drawSectionTitle = (title: string) => {
+        if (y + 11 > bottom) startPage()
+        doc.setFillColor(...brandGreen)
+        doc.rect(left, y, tableWidth, 7, 'F')
+        doc.setFont('helvetica', 'bold')
+        doc.setFontSize(8)
+        doc.setTextColor(255, 255, 255)
+        doc.text(title, left + 3, y + 4.8)
+        doc.setTextColor(...ink)
+        y += 11
+      }
+
+      const drawTable = (
+        title: string,
+        headers: string[],
+        widths: number[],
+        rows: string[][],
+        rightAlignedColumns: number[] = [],
+      ) => {
+        drawSectionTitle(title)
+        const drawColumnHeaders = () => {
+          doc.setFillColor(232, 239, 234)
+          doc.rect(left, y, tableWidth, 8, 'F')
+          doc.setDrawColor(...line)
+          doc.rect(left, y, tableWidth, 8, 'S')
+          doc.setFont('helvetica', 'bold')
+          doc.setFontSize(7)
+          doc.setTextColor(...ink)
+          let x = left
+          headers.forEach((header, index) => {
+            const text = doc.splitTextToSize(header, widths[index] - 3)
+            doc.text(text, x + 1.5, y + 3.4)
+            x += widths[index]
+          })
+          doc.setFont('helvetica', 'normal')
+          y += 8
+        }
+        drawColumnHeaders()
+
+        rows.forEach((row, rowIndex) => {
+          const cells = row.map((value, index) => doc.splitTextToSize(value, widths[index] - 3))
+          const rowHeight = Math.max(7, ...cells.map((cell) => cell.length * 3.4 + 3))
+          if (y + rowHeight > bottom) {
+            startPage()
+            drawSectionTitle(`${title} (CONTINUED)`)
+            drawColumnHeaders()
+          }
+          if (rowIndex % 2 === 1) {
+            doc.setFillColor(248, 250, 248)
+            doc.rect(left, y, tableWidth, rowHeight, 'F')
+          }
+          doc.setDrawColor(...line)
+          doc.rect(left, y, tableWidth, rowHeight, 'S')
+          doc.setFontSize(7)
+          doc.setTextColor(...ink)
+          let x = left
+          cells.forEach((cell, index) => {
+            const textX = rightAlignedColumns.includes(index) ? x + widths[index] - 1.5 : x + 1.5
+            doc.text(cell, textX, y + 3.5, { align: rightAlignedColumns.includes(index) ? 'right' : 'left' })
+            x += widths[index]
+          })
+          y += rowHeight
+        })
+        y += 7
+      }
+
+      drawPageHeader()
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(8)
+      doc.setTextColor(...ink)
+      doc.text(`Expense records: ${expenses.length}`, left, y)
+      doc.text(`Clients: ${clientTotals.size}`, left + 53, y)
+      doc.text(`Categories: ${categoryTotals.size}`, left + 100, y)
+      y += 7
+
+      drawTable(
+        'FINANCIAL SUMMARY',
+        ['Expense lines', 'Subtotal (ex VAT)', 'VAT', 'Total (incl. VAT)'],
+        [42, 48, 38, 54],
+        [[String(expenses.length), `R ${totalSubtotal.toFixed(2)}`, `R ${totalVat.toFixed(2)}`, `R ${totalAmount.toFixed(2)}`]],
+        [1, 2, 3],
+      )
+
+      drawTable(
+        'SPEND BY CATEGORY',
+        ['Expense category', 'Line items', 'Subtotal', 'VAT', 'Total'],
+        [70, 24, 30, 25, 33],
+        categoryTotals.size
+          ? [...categoryTotals.entries()].sort((a, b) => b[1].total - a[1].total).map(([category, totals]) => [
+            category, String(totals.count), `R ${totals.subtotal.toFixed(2)}`, `R ${totals.vat.toFixed(2)}`, `R ${totals.total.toFixed(2)}`,
+          ])
+          : [['No expense records', '0', 'R 0.00', 'R 0.00', 'R 0.00']],
+        [1, 2, 3, 4],
+      )
+
+      drawTable(
+        'SPEND ALLOCATED BY CLIENT',
+        ['Client', 'Jobs', 'Line items', 'Subtotal', 'VAT', 'Total'],
+        [55, 24, 24, 29, 22, 28],
+        clientTotals.size
+          ? [...clientTotals.entries()].sort((a, b) => b[1].total - a[1].total).map(([client, totals]) => [
+            client, String(totals.jobs.size), String(totals.count), `R ${totals.subtotal.toFixed(2)}`, `R ${totals.vat.toFixed(2)}`, `R ${totals.total.toFixed(2)}`,
+          ])
+          : [['No client allocations', '0', '0', 'R 0.00', 'R 0.00', 'R 0.00']],
+        [3, 4, 5],
+      )
+
+      drawTable(
+        'DETAILED EXPENSE LEDGER',
+        ['Date', 'Client', 'Job ref.', 'Item / description', 'Category', 'Ex VAT', 'VAT', 'Total'],
+        [18, 30, 20, 36, 22, 18, 16, 22],
+        expenses.length
+          ? expenses.map((expense) => [
+            /^\d{4}-\d{2}-\d{2}$/.test(expense.expenseDate) ? format(new Date(`${expense.expenseDate}T00:00:00`), 'dd MMM yyyy') : 'Not dated',
+            expense.client,
+            expense.jobReference,
+            expense.description || expense.category,
+            expense.category,
+            `R ${expense.subtotal.toFixed(2)}`,
+            `R ${expense.vat.toFixed(2)}`,
+            `R ${expense.amount.toFixed(2)}`,
+          ])
+          : [['—', '—', '—', 'No expenses recorded', '—', 'R 0.00', 'R 0.00', 'R 0.00']],
+        [5, 6, 7],
+      )
+
+      for (let page = 1; page <= doc.getNumberOfPages(); page += 1) {
+        doc.setPage(page)
+        doc.setDrawColor(...brandRed)
+        doc.setLineWidth(0.4)
+        doc.line(left, pageHeight - 13, pageWidth - left, pageHeight - 13)
+        doc.setFont('helvetica', 'normal')
+        doc.setFontSize(7)
+        doc.setTextColor(115, 124, 118)
+        doc.text('Internal expense allocation report', left, pageHeight - 8)
+        doc.text(`Page ${page} of ${doc.getNumberOfPages()}`, pageWidth - left, pageHeight - 8, { align: 'right' })
+      }
+
+      doc.save(`access-surveillance-expense-sheet-${format(new Date(), 'yyyy-MM-dd')}.pdf`)
+    } catch (error) {
+      setExpenseSheetError(`Could not create the expense sheet: ${error instanceof Error ? error.message : 'Unexpected error.'}`)
+    } finally {
+      setIsGeneratingExpenseSheet(false)
+    }
+  }
 
   const analyzeDocument = async () => {
     setScanError('')
@@ -4070,6 +4326,8 @@ function ProfitExpensesPage() {
   const expenseBreakdown = expenseCategories.map((category) => ({
     category,
     amount: monthExpenses.filter((expense) => expense.category === category).reduce((sum, expense) => sum + expense.amount, 0),
+    subtotal: monthExpenses.filter((expense) => expense.category === category).reduce((sum, expense) => sum + (expense.subtotal || 0), 0),
+    vat: monthExpenses.filter((expense) => expense.category === category).reduce((sum, expense) => sum + (expense.vat || 0), 0),
   })).filter((item) => item.amount > 0)
 
   const askBusinessAdvisor = async (event: FormEvent<HTMLFormElement>) => {
@@ -4078,9 +4336,13 @@ function ProfitExpensesPage() {
     setAdvisorError('')
     if (!question) return
     if (!isSupabaseConfigured || !supabase) {
-      setAdvisorError('AI business advice requires a configured Supabase project and deployed Edge Function.')
+      setAdvisorError('The business chatbot requires a configured Supabase project and deployed Edge Function.')
       return
     }
+
+    const equipmentQuestionPattern = /\b(?:where|location|installed|installation|equipment|camera|cameras|serial|model|asset|switch|alarm|sensor|gate|intercom|pipe|cctv|nvr|dvr)\b/i
+    const includeEquipmentContext = equipmentQuestionPattern.test(question)
+      || advisorMessages.some((message) => message.role === 'user' && equipmentQuestionPattern.test(message.content))
 
     setIsAskingAdvisor(true)
     try {
@@ -4094,6 +4356,8 @@ function ProfitExpensesPage() {
             invoicedRevenueExVat: monthlyBilledRevenue,
             cashReceived: monthlyCashReceived,
             jobExpenses: monthlyExpenses,
+            jobExpensesExVat: monthlyExpenseSubtotal,
+            jobExpenseVat: monthlyExpenseVat,
             invoicedNetProfit: monthlyBilledRevenue - monthlyExpenses,
             cashNetProfit: monthlyCashReceived - monthlyExpenses,
             expenseBreakdown,
@@ -4105,6 +4369,19 @@ function ProfitExpensesPage() {
               invoicedNetProfit: row.billedProfit,
               cashNetProfit: row.cashProfit,
             })),
+            equipment: includeEquipmentContext
+              ? appState.equipment.map((item) => ({
+                category: item.category,
+                manufacturer: item.manufacturer,
+                model: item.model,
+                serialNumber: item.serialNumber,
+                quantity: item.quantity,
+                installationAddress: item.installationAddress,
+                installationDate: item.installationDate,
+                status: item.status,
+                jobReference: appState.jobs.find((job) => job.id === item.associatedJobId)?.jobReference ?? '',
+              }))
+              : undefined,
           },
         },
       })
@@ -4115,7 +4392,7 @@ function ProfitExpensesPage() {
       setAdvisorMessages((current) => [...current, { role: 'user', content: question }, { role: 'assistant', content: answer }])
       setAdvisorQuestion('')
     } catch (error) {
-      setAdvisorError(`Could not get business advice: ${error instanceof Error ? error.message : 'Unexpected error.'}`)
+      setAdvisorError(`Could not get a chatbot response: ${error instanceof Error ? error.message : 'Unexpected error.'}`)
     } finally {
       setIsAskingAdvisor(false)
     }
@@ -4210,9 +4487,14 @@ function ProfitExpensesPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => navigate('/profit/invoices')} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Import customer invoice</button>
+          <button type="button" onClick={createExpenseSheet} disabled={isGeneratingExpenseSheet} className="inline-flex items-center gap-2 rounded-xl border border-[#258348] px-4 py-2.5 text-sm font-medium text-[#1D6D3B] hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-60">
+            <FileText size={16} aria-hidden="true" />
+            {isGeneratingExpenseSheet ? 'Creating PDF...' : 'Create expense sheet'}
+          </button>
           <button type="button" onClick={() => navigate('/profit/expenses')} className="rounded-xl bg-[#163F2F] px-4 py-2.5 text-sm font-medium text-white">Add job expenses</button>
         </div>
       </div>
+      {expenseSheetError && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700">{expenseSheetError}</p>}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <label htmlFor="profit-month" className="mb-1 block text-sm font-medium text-slate-700">Profit month</label>
@@ -4288,26 +4570,26 @@ function ProfitExpensesPage() {
         </div>
       </Panel>
 
-      <Panel title="AI business advisor" action="Gemini">
+      <Panel title="Business chatbot" action="Gemini">
         <div className="space-y-4">
           <div role="log" aria-live="polite" className="max-h-96 space-y-3 overflow-y-auto rounded-xl bg-slate-50 p-4">
-            {advisorMessages.length === 0 && <p className="text-sm text-slate-500">Ask for feedback on this month’s profit, job performance, or expense patterns.</p>}
+            {advisorMessages.length === 0 && <p className="text-sm text-slate-500">Ask for a summary of this month’s expenses, or ask where a particular camera, model, or serial number was installed.</p>}
             {advisorMessages.map((message, index) => (
               <div key={`${message.role}-${index}`} className={`max-w-3xl rounded-xl p-3 text-sm ${message.role === 'user' ? 'ml-auto bg-[#163F2F] text-white' : 'bg-white text-slate-700 shadow-sm'}`}>
-                <p className="mb-1 text-xs font-semibold opacity-70">{message.role === 'user' ? 'You' : 'Business advisor'}</p>
+                <p className="mb-1 text-xs font-semibold opacity-70">{message.role === 'user' ? 'You' : 'Business assistant'}</p>
                 <p className="whitespace-pre-wrap">{message.content}</p>
               </div>
             ))}
-            {isAskingAdvisor && <p role="status" className="text-sm text-slate-500">Reviewing the selected month’s totals...</p>}
+            {isAskingAdvisor && <p role="status" className="text-sm text-slate-500">Checking your business records...</p>}
           </div>
           {advisorError && <p role="alert" className="text-sm text-red-700">{advisorError}</p>}
           <form className="space-y-3" onSubmit={askBusinessAdvisor}>
             <Field label="Ask about your business">
-              <textarea required maxLength={1000} value={advisorQuestion} onChange={(event) => setAdvisorQuestion(event.target.value)} className="input min-h-24" placeholder="For example: Which jobs had the strongest profit this month, and what should I review?" />
+              <textarea required maxLength={1000} value={advisorQuestion} onChange={(event) => setAdvisorQuestion(event.target.value)} className="input min-h-24" placeholder="For example: Summarize this month’s expenses, or where did we install the Hikvision DS-2CD2387G2-LU?" />
             </Field>
-            <button type="submit" disabled={isAskingAdvisor} className="rounded-xl bg-[#163F2F] px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">{isAskingAdvisor ? 'Getting advice...' : 'Ask Gemini'}</button>
+            <button type="submit" disabled={isAskingAdvisor} className="rounded-xl bg-[#163F2F] px-4 py-2.5 text-sm font-medium text-white disabled:opacity-60">{isAskingAdvisor ? 'Checking records...' : 'Send message'}</button>
           </form>
-          <p className="text-xs text-slate-500">Your question and this month’s financial totals, expense categories, and job references are sent to Gemini. Customer names and invoice images are not included. Advice is informational; verify decisions against your records.</p>
+          <p className="text-xs text-slate-500">Your question and this month’s financial totals are sent to Gemini. For equipment questions, equipment descriptions, serial numbers, installation addresses and dates, and related job references are also sent. Customer names and receipt images are not included. Verify answers against your records.</p>
         </div>
       </Panel>
     </div>
