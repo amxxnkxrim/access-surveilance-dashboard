@@ -4449,11 +4449,20 @@ function ProfitExpensesPage() {
       {saveSuccess && <div role="status" className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700">{saveSuccess}</div>}
     </>
   )
+  const expenseSheetAction = (
+    <button type="button" onClick={createExpenseSheet} disabled={isGeneratingExpenseSheet} className="inline-flex items-center gap-2 rounded-xl border border-[#258348] px-4 py-2.5 text-sm font-medium text-[#1D6D3B] hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-60">
+      <FileText size={16} aria-hidden="true" />
+      {isGeneratingExpenseSheet ? 'Creating PDF...' : 'Create expense sheet'}
+    </button>
+  )
 
   if (isExpenseScreen) {
     return (
       <div className="space-y-6">
-        <SectionToolbar title="Add job expenses" buttonLabel="Back to profit" onAction={() => navigate('/profit')} />
+        <SectionToolbar title="Add job expenses" buttonLabel="Back to profit" onAction={() => navigate('/profit')}>
+          {expenseSheetAction}
+        </SectionToolbar>
+        {expenseSheetError && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700">{expenseSheetError}</p>}
         <Panel title="Choose a job" action="Job-specific cost sheet">
           <Field label="Job">
             <select value={expenseJobId} onChange={(event) => setExpenseJobId(event.target.value)} className="input max-w-2xl">
@@ -4487,10 +4496,7 @@ function ProfitExpensesPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => navigate('/profit/invoices')} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Import customer invoice</button>
-          <button type="button" onClick={createExpenseSheet} disabled={isGeneratingExpenseSheet} className="inline-flex items-center gap-2 rounded-xl border border-[#258348] px-4 py-2.5 text-sm font-medium text-[#1D6D3B] hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-60">
-            <FileText size={16} aria-hidden="true" />
-            {isGeneratingExpenseSheet ? 'Creating PDF...' : 'Create expense sheet'}
-          </button>
+          {expenseSheetAction}
           <button type="button" onClick={() => navigate('/profit/expenses')} className="rounded-xl bg-[#163F2F] px-4 py-2.5 text-sm font-medium text-white">Add job expenses</button>
         </div>
       </div>
@@ -4749,18 +4755,23 @@ function SettingsPage() {
   )
 }
 
-function SectionToolbar({ title, buttonLabel, onAction }: { title: string; buttonLabel?: string; onAction?: () => void }) {
+function SectionToolbar({ title, buttonLabel, onAction, children }: { title: string; buttonLabel?: string; onAction?: () => void; children?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
       <div>
         <p className="text-xs uppercase tracking-[0.18em] text-slate-400">Operations</p>
         <h2 className="mt-1 text-xl font-semibold text-slate-900">{title}</h2>
       </div>
-      {buttonLabel && (
-        <button type="button" onClick={onAction} className="inline-flex items-center gap-2 rounded-xl bg-[#163F2F] px-4 py-2 text-sm font-medium text-white">
-          <Plus size={16} />
-          {buttonLabel}
-        </button>
+      {(children || buttonLabel) && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {children}
+          {buttonLabel && (
+            <button type="button" onClick={onAction} className="inline-flex items-center gap-2 rounded-xl bg-[#163F2F] px-4 py-2 text-sm font-medium text-white">
+              <Plus size={16} />
+              {buttonLabel}
+            </button>
+          )}
+        </div>
       )}
     </div>
   )
