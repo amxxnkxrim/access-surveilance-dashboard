@@ -3954,7 +3954,7 @@ function ProfitExpensesPage() {
       }
 
       const jobsById = new Map(appState.jobs.map((job) => [job.id, job]))
-      const expenses = [...appState.expenses]
+      const expenses = [...monthExpenses]
         .map((expense) => {
           const job = jobsById.get(expense.jobId)
           return {
@@ -4018,7 +4018,7 @@ function ProfitExpensesPage() {
         doc.line(left, 29, pageWidth - left, 29)
         doc.setFontSize(8)
         doc.setTextColor(95, 105, 99)
-        doc.text(`All recorded job expenses  |  Prepared ${reportDate}`, left, 35)
+        doc.text(`Job expenses for ${selectedMonth}  |  Prepared ${reportDate}`, left, 35)
         y = 42
       }
 
@@ -4165,7 +4165,7 @@ function ProfitExpensesPage() {
         doc.text(`Page ${page} of ${doc.getNumberOfPages()}`, pageWidth - left, pageHeight - 8, { align: 'right' })
       }
 
-      doc.save(`access-surveillance-expense-sheet-${format(new Date(), 'yyyy-MM-dd')}.pdf`)
+      doc.save(`access-surveillance-expense-sheet-${selectedMonth}.pdf`)
     } catch (error) {
       setExpenseSheetError(`Could not create the expense sheet: ${error instanceof Error ? error.message : 'Unexpected error.'}`)
     } finally {
