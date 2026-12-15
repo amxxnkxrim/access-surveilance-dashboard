@@ -1741,6 +1741,11 @@ function CustomersPage() {
   const [error, setError] = useState('')
 
   const activeCustomers = appState.customers
+  const visibleCustomers = activeCustomers.filter((customer) => {
+    const name = customer.fullName.trim().toLocaleLowerCase()
+    const isBlockCopy = name.startsWith('blue horizon block')
+    return !isBlockCopy
+  })
   const blueHorizonModalCustomer = blueHorizonModalId
     ? activeCustomers.find((customer) => customer.id === blueHorizonModalId)
     : undefined
@@ -1879,7 +1884,7 @@ function CustomersPage() {
   return (
     <div className="space-y-6">
       <SectionToolbar title="Customer management" buttonLabel="Add customer" onAction={() => navigate('/customers/new')} />
-      <Panel title="Customer records" action={`${activeCustomers.length} active`}>
+      <Panel title="Customer records" action={`${visibleCustomers.length} active`}>
           <div className="overflow-x-auto">
             <table className="min-w-full text-left text-sm">
               <thead className="border-b border-slate-200 text-slate-500">
@@ -1893,11 +1898,10 @@ function CustomersPage() {
               </thead>
               <tbody>
                   {dataLoading && <tr><td colSpan={5} className="py-6 text-center text-slate-500">Loading customers...</td></tr>}
-                  {!dataLoading && activeCustomers.length === 0 && <tr><td colSpan={5} className="py-6 text-center text-slate-500">No customers found.</td></tr>}
-                {activeCustomers.map((customer) => {
+                  {!dataLoading && visibleCustomers.length === 0 && <tr><td colSpan={5} className="py-6 text-center text-slate-500">No customers found.</td></tr>}
+                {visibleCustomers.map((customer) => {
                   const customerJobs = appState.jobs.filter((job) => job.customer === customer.fullName)
                   const isBlueHorizon = customer.fullName.trim().toLocaleLowerCase() === 'blue horizon'
-                    || appState.customerBlocks.some((block) => block.customerId === customer.id)
                   const customerInvoices = appState.invoices.filter((invoice) =>
                     invoice.customer === customer.fullName || customerJobs.some((job) => job.jobReference === invoice.jobReference),
                   )
