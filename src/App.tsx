@@ -1709,6 +1709,7 @@ function CustomersPage() {
   const navigate = useNavigate()
   const isCreateScreen = location.pathname === '/customers/new'
   const selectedCustomerId = new URLSearchParams(location.search).get('customerId')
+  const [blueHorizonModalId, setBlueHorizonModalId] = useState<string | null>(null)
   const [form, setForm] = useState<{
     customerId: string
     fullName: string
@@ -1740,6 +1741,18 @@ function CustomersPage() {
   const [error, setError] = useState('')
 
   const activeCustomers = appState.customers
+  const blueHorizonModalCustomer = blueHorizonModalId
+    ? activeCustomers.find((customer) => customer.id === blueHorizonModalId)
+    : undefined
+
+  useEffect(() => {
+    if (!blueHorizonModalId) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setBlueHorizonModalId(null)
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [blueHorizonModalId])
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1899,9 +1912,17 @@ function CustomersPage() {
                       <div>
                         <button
                           type="button"
-                          className="text-left font-medium text-slate-900 hover:text-[#B91F26]"
+                          className={isBlueHorizon
+                            ? 'rounded-lg bg-blue-700 px-3 py-2 text-left font-semibold text-white shadow-sm transition hover:bg-blue-800'
+                            : 'text-left font-medium text-slate-900 hover:text-[#B91F26]'}
                           aria-expanded={selectedCustomerId === customer.id}
-                          onClick={() => navigate(selectedCustomerId === customer.id ? '/customers' : `/customers?customerId=${encodeURIComponent(customer.id)}`)}
+                          onClick={() => {
+                            if (isBlueHorizon) {
+                              setBlueHorizonModalId(customer.id)
+                            } else {
+                              navigate(selectedCustomerId === customer.id ? '/customers' : `/customers?customerId=${encodeURIComponent(customer.id)}`)
+                            }
+                          }}
                         >
                           {customer.fullName}
                         </button>
@@ -1960,15 +1981,9 @@ function CustomersPage() {
                       />
                     </td>
                   </tr>
-                  {selectedCustomerId === customer.id && (
+                  {selectedCustomerId === customer.id && !isBlueHorizon && (
                     <tr className="border-b border-slate-200 bg-slate-50">
                       <td colSpan={5} className="p-4">
-                        {isBlueHorizon && (
-                          <CustomerBlocksPanel
-                            customer={customer}
-                            blocks={appState.customerBlocks.filter((block) => block.customerId === customer.id)}
-                          />
-                        )}
                         <div className="grid gap-5 lg:grid-cols-2">
                           <section>
                             <h3 className="font-semibold text-slate-900">Jobs ({customerJobs.length})</h3>
@@ -2033,11 +2048,33 @@ function CustomersPage() {
             </table>
           </div>
       </Panel>
+      {blueHorizonModalCustomer && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-6"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setBlueHorizonModalId(null)
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Blue Horizon block details"
+            className="max-h-[92vh] w-full max-w-6xl overflow-y-auto"
+          >
+            <CustomerBlocksPanel
+              customer={blueHorizonModalCustomer}
+              blocks={appState.customerBlocks.filter((block) => block.customerId === blueHorizonModalCustomer.id)}
+              onClose={() => setBlueHorizonModalId(null)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
-function CustomerBlocksPanel({ customer, blocks }: { customer: Customer; blocks: CustomerBlock[] }) {
+function CustomerBlocksPanel({ customer, blocks, onClose }: { customer: Customer; blocks: CustomerBlock[]; onClose?: () => void }) {
   const { updateState, customerBlocksReady } = useAppContext()
   const [selectedBlockNumber, setSelectedBlockNumber] = useState(1)
   const selectedBlock = blocks.find((block) => block.blockNumber === selectedBlockNumber)
@@ -2134,26 +2171,40 @@ function CustomerBlocksPanel({ customer, blocks }: { customer: Customer; blocks:
   ]
 
   return (
-    <section className="mb-5 rounded-2xl border border-[#2C8D58]/30 bg-white p-4">
+    <section className={`rounded-2xl border border-blue-200 bg-white p-4 shadow-2xl ${onClose ? '' : 'mb-5'}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="font-semibold text-slate-900">Blue Horizon · block details</h3>
+          <div className="flex items-center gap-2">
+            <span className="h-3 w-3 rounded-full bg-blue-600 shadow-[0_0_0_4px_rgba(37,99,235,0.12)]" />
+            <h3 className="text-lg font-semibold text-blue-950">Blue Horizon · block details</h3>
+          </div>
           <p className="mt-1 text-sm text-slate-500">Choose a block to view or update its contact and site information. Empty block fields use the main customer details.</p>
         </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-blue-800 transition hover:bg-blue-100"
+            aria-label="Close Blue Horizon block details"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        )}
       </div>
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Select Blue Horizon block">
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5" role="group" aria-label="Select Blue Horizon block">
         {[1, 2, 3, 4, 5].map((blockNumber) => (
           <button
             key={blockNumber}
             type="button"
             aria-pressed={selectedBlockNumber === blockNumber}
+            aria-expanded={selectedBlockNumber === blockNumber}
             onClick={() => {
               setForm(getBlockForm(blocks.find((block) => block.blockNumber === blockNumber)))
               setSelectedBlockNumber(blockNumber)
               setEditing(false)
               setError('')
             }}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${selectedBlockNumber === blockNumber ? 'bg-[#163F2F] text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
+            className={`rounded-xl px-4 py-3 text-sm font-semibold transition ${selectedBlockNumber === blockNumber ? 'bg-blue-700 text-white shadow-md ring-2 ring-blue-200' : 'border border-blue-200 bg-blue-50 text-blue-800 hover:border-blue-400 hover:bg-blue-100'}`}
           >
             Block {blockNumber}
           </button>
