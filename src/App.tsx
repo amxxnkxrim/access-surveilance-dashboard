@@ -4268,6 +4268,23 @@ function InvoicesPage() {
   const { appState, refreshData, updateState } = useAppContext()
   const [creating, setCreating] = useState(false)
   const [recordingPayment, setRecordingPayment] = useState(false)
+  const [importingInvoice, setImportingInvoice] = useState(false)
+  const [documentFile, setDocumentFile] = useState<File | null>(null)
+  const [extraction, setExtraction] = useState<FinancialDocumentExtraction | null>(null)
+  const [isExtracting, setIsExtracting] = useState(false)
+  const [isImportSaving, setIsImportSaving] = useState(false)
+  const [importError, setImportError] = useState('')
+  const [importSuccess, setImportSuccess] = useState('')
+  const [importForm, setImportForm] = useState({
+    invoiceReference: '',
+    customerId: '',
+    jobId: '',
+    invoiceDate: format(new Date(), 'yyyy-MM-dd'),
+    dueDate: '',
+    subtotal: '',
+    vat: '',
+    total: '',
+  })
   const customerOptions = [{ value: '', label: 'Select customer' }, ...appState.customers.map((customer) => ({ value: customer.id, label: customer.fullName }))]
   const jobOptions = [{ value: '', label: 'No related job' }, ...appState.jobs.map((job) => ({ value: job.id, label: job.jobReference }))]
   const quotationOptions = [{ value: '', label: 'No related quotation' }, ...appState.quotations.map((quotation) => ({ value: quotation.id, label: quotation.quotationReference }))]
@@ -4380,9 +4397,169 @@ function InvoicesPage() {
     }))
   }
 
+  const analyzeInvoicePdf = async () => {
+    setImportError('')
+    setImportSuccess('')
+    if (!documentFile) {
+      setImportError('Choose a Zoho or other invoice PDF first.')
+      return
+    }
+    if (documentFile.type !== 'application/pdf') {
+      setImportError('Choose a PDF invoice.')
+      return
+    }
+    if (documentFile.size > 10 * 1024 * 1024) {
+      setImportError('Choose a PDF smaller than 10 MB.')
+      return
+    }
+    if (!isSupabaseConfigured || !supabase) {
+      setImportError('PDF scanning requires Supabase and the document extraction function.')
+      return
+    }
+
+    setIsExtracting(true)
+    try {
+      const { mimeType, imageBase64 } = await prepareFinancialDocument(documentFile)
+      const { data, error } = await supabase.functions.invoke<{ extraction: FinancialDocumentExtraction }>('extract-financial-document', {
+        body: { documentType: 'customer_invoice', mimeType, imageBase64 },
+      })
+      if (error) throw new Error(await getSupabaseErrorMessage(error))
+      const extracted = data?.extraction
+      if (!extracted || !Number.isFinite(extracted.total) || extracted.total < 0) {
+        throw new Error('The PDF could not be read completely. Review the original PDF or enter the values manually.')
+      }
+
+      const customer = appState.customers.find((item) =>
+        item.fullName.toLocaleLowerCase() === extracted.counterparty.toLocaleLowerCase(),
+      )
+      const subtotal = extracted.subtotal > 0
+        ? extracted.subtotal
+        : Math.max(0, extracted.total - extracted.vat)
+      setExtraction(extracted)
+      setImportForm({
+        invoiceReference: extracted.invoiceReference,
+        customerId: customer?.id ?? '',
+        jobId: '',
+        invoiceDate: /^\d{4}-\d{2}-\d{2}$/.test(extracted.documentDate)
+          ? extracted.documentDate
+          : format(new Date(), 'yyyy-MM-dd'),
+        dueDate: /^\d{4}-\d{2}-\d{2}$/.test(extracted.dueDate) ? extracted.dueDate : '',
+        subtotal: String(subtotal),
+        vat: String(extracted.vat),
+        total: String(extracted.total),
+      })
+    } catch (error) {
+      setImportError(`Could not read the invoice: ${error instanceof Error ? error.message : 'Unexpected error.'}`)
+    } finally {
+      setIsExtracting(false)
+    }
+  }
+
+  const saveImportedInvoice = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setImportError('')
+    setImportSuccess('')
+
+    const subtotal = Number(importForm.subtotal)
+    const vat = Number(importForm.vat)
+    const total = Number(importForm.total)
+    if (!importForm.customerId) {
+      setImportError('Choose the customer for this invoice.')
+      return
+    }
+    if (![subtotal, vat, total].every(Number.isFinite) || subtotal < 0 || vat < 0 || total <= 0) {
+      setImportError('Enter valid subtotal, VAT, and total amounts.')
+      return
+    }
+    if (Math.abs(subtotal + vat - total) > 0.01) {
+      setImportError('Subtotal plus VAT must match the invoice total.')
+      return
+    }
+
+    const invoiceReference = importForm.invoiceReference.trim() || createReference('AS-INV')
+    if (appState.invoices.some((invoice) =>
+      invoice.invoiceReference.toLocaleLowerCase() === invoiceReference.toLocaleLowerCase(),
+    )) {
+      setImportError(`Invoice ${invoiceReference} has already been imported.`)
+      return
+    }
+
+    setIsImportSaving(true)
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const { error } = await supabase.from('invoices').insert({
+          invoice_reference: invoiceReference,
+          customer_id: importForm.customerId,
+          job_id: importForm.jobId || null,
+          quotation_id: null,
+          invoice_date: importForm.invoiceDate,
+          due_date: importForm.dueDate || null,
+          subtotal,
+          vat,
+          total,
+          amount_paid: 0,
+          outstanding_balance: total,
+          payment_status: 'Sent',
+        })
+        if (error) throw new Error(error.message)
+        if (!await refreshData()) throw new Error('Invoice was imported, but the latest records could not be reloaded.')
+      } else {
+        const customer = appState.customers.find((item) => item.id === importForm.customerId)
+        const job = appState.jobs.find((item) => item.id === importForm.jobId)
+        const invoice: Invoice = {
+          id: createReference('local-invoice'),
+          invoiceReference,
+          customer: customer?.fullName ?? '',
+          jobReference: job?.jobReference ?? '',
+          relatedQuotation: '',
+          invoiceDate: importForm.invoiceDate,
+          dueDate: importForm.dueDate,
+          subtotal,
+          vat,
+          total,
+          amountPaid: 0,
+          outstandingBalance: total,
+          status: 'Sent',
+        }
+        updateState((current) => ({ ...current, invoices: [invoice, ...current.invoices] }))
+      }
+
+      setImportSuccess(`Invoice ${invoiceReference} imported successfully.`)
+      setDocumentFile(null)
+      setExtraction(null)
+      setImportForm({
+        invoiceReference: '',
+        customerId: '',
+        jobId: '',
+        invoiceDate: format(new Date(), 'yyyy-MM-dd'),
+        dueDate: '',
+        subtotal: '',
+        vat: '',
+        total: '',
+      })
+    } catch (error) {
+      setImportError(`Could not import invoice: ${error instanceof Error ? error.message : 'Unexpected error.'}`)
+    } finally {
+      setIsImportSaving(false)
+    }
+  }
+
   return (
     <div className="space-y-6">
-      <SectionToolbar title="Invoices & payments" buttonLabel="Create invoice" onAction={() => setCreating(true)} />
+      <SectionToolbar title="Invoices & payments" buttonLabel="Create invoice" onAction={() => setCreating(true)}>
+        <button
+          type="button"
+          onClick={() => {
+            setImportError('')
+            setImportSuccess('')
+            setImportingInvoice(true)
+          }}
+          className="inline-flex items-center gap-2 rounded-xl border border-[#163F2F]/30 bg-[#edf3ec] px-4 py-2 text-sm font-medium text-[#163F2F]"
+        >
+          <FileText size={16} />
+          Import Zoho PDF
+        </button>
+      </SectionToolbar>
       <Panel title="Invoice ledger" action={`${appState.invoices.length} entries`}>
         <div className="overflow-x-auto">
           <table className="min-w-full text-left text-sm">
@@ -4488,6 +4665,68 @@ function InvoicesPage() {
             { name: 'notes', label: 'Notes', type: 'textarea', required: false },
           ]}
         />
+      )}
+      {importingInvoice && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-6"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setImportingInvoice(false)
+          }}
+        >
+          <div role="dialog" aria-modal="true" aria-labelledby="import-invoice-title" className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="import-invoice-title" className="text-xl font-semibold text-slate-900">Import Zoho invoice PDF</h2>
+                <p className="mt-1 text-sm text-slate-500">Upload the PDF, review the extracted details, then save it to the invoice ledger.</p>
+              </div>
+              <button type="button" onClick={() => setImportingInvoice(false)} className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50" aria-label="Close invoice import">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-4">
+              <Field label="Zoho invoice PDF">
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  onChange={(event) => {
+                    setDocumentFile(event.target.files?.[0] ?? null)
+                    setExtraction(null)
+                    setImportError('')
+                    setImportSuccess('')
+                  }}
+                  className="input"
+                />
+              </Field>
+              <button type="button" disabled={!documentFile || isExtracting} onClick={analyzeInvoicePdf} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-60">
+                {isExtracting ? 'Reading PDF...' : 'Read invoice with AI'}
+              </button>
+              {importError && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-50 p-3 text-sm text-red-700">{importError}</p>}
+              {importSuccess && <p role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-50 p-3 text-sm text-emerald-800">{importSuccess}</p>}
+
+              {extraction && (
+                <form onSubmit={saveImportedInvoice} className="space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <p className="text-sm font-medium text-emerald-800">PDF read successfully. Review every field before saving.</p>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <Field label="Invoice reference"><input required value={importForm.invoiceReference} onChange={(event) => setImportForm({ ...importForm, invoiceReference: event.target.value })} className="input" /></Field>
+                    <Field label="Customer"><select required value={importForm.customerId} onChange={(event) => setImportForm({ ...importForm, customerId: event.target.value })} className="input"><option value="">Select customer</option>{customerOptions.slice(1).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></Field>
+                    <Field label="Related job"><select value={importForm.jobId} onChange={(event) => setImportForm({ ...importForm, jobId: event.target.value })} className="input">{jobOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></Field>
+                    <Field label="Invoice date"><input required type="date" value={importForm.invoiceDate} onChange={(event) => setImportForm({ ...importForm, invoiceDate: event.target.value })} className="input" /></Field>
+                    <Field label="Due date"><input type="date" value={importForm.dueDate} onChange={(event) => setImportForm({ ...importForm, dueDate: event.target.value })} className="input" /></Field>
+                    <Field label="Subtotal (ZAR)"><input required type="number" min="0" step="0.01" value={importForm.subtotal} onChange={(event) => setImportForm({ ...importForm, subtotal: event.target.value })} className="input" /></Field>
+                    <Field label="VAT (ZAR)"><input required type="number" min="0" step="0.01" value={importForm.vat} onChange={(event) => setImportForm({ ...importForm, vat: event.target.value })} className="input" /></Field>
+                    <Field label="Total (ZAR)"><input required type="number" min="0.01" step="0.01" value={importForm.total} onChange={(event) => setImportForm({ ...importForm, total: event.target.value })} className="input" /></Field>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setExtraction(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700">Clear review</button>
+                    <button type="submit" disabled={isImportSaving} className="rounded-lg bg-[#163F2F] px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{isImportSaving ? 'Saving...' : 'Confirm and import invoice'}</button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )
