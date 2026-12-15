@@ -41,9 +41,13 @@ A production-style access control, security, and maintenance business management
 3. If this is a new project, run `supabase/migrations/001_init.sql` once in the Supabase SQL editor.
 4. Run `supabase/migrations/002_app_access_policies.sql` to repair profile columns and apply role-based RLS policies. This second migration is safe to rerun. If `role` or `employment_status` is missing, it adds them and gives existing profiles the least-privileged `TECHNICIAN` role.
 5. Run `supabase/migrations/003_job_expenses.sql` to add the job expense ledger and its admin-only row-level security policy.
-6. Optionally run `supabase/seed.sql` for starter company configuration.
-7. In Authentication, enable email sign-in.
-8. Add storage buckets for documents, photos, and signed PDFs if you plan to enable other file uploads.
+6. Run `supabase/migrations/004_job_expense_vat.sql` to add VAT breakdown fields to job expenses.
+7. Run `supabase/migrations/005_blue_horizon_blocks.sql` to add Blue Horizon if it is not already a customer and create its five block profiles.
+8. Optionally run `supabase/seed.sql` for starter company configuration.
+9. In Authentication, enable email sign-in.
+10. Add storage buckets for documents, photos, and signed PDFs if you plan to enable other file uploads.
+
+Opening the Blue Horizon customer record shows Blocks 1–5. Each block has independently editable contact, address, and notes fields.
 
 ### Profit and AI document extraction
 

@@ -58,6 +58,21 @@ interface Customer {
   dateAdded: string
 }
 
+interface CustomerBlock {
+  id: string
+  customerId: string
+  blockNumber: number
+  contactPerson: string
+  phone: string
+  email: string
+  address: string
+  suburb: string
+  city: string
+  province: string
+  postalCode: string
+  notes: string
+}
+
 interface Equipment {
   id: string
   equipmentId: string
@@ -258,6 +273,7 @@ interface CompanySettings {
 interface AppState {
   users: UserProfile[]
   customers: Customer[]
+  customerBlocks: CustomerBlock[]
   equipment: Equipment[]
   jobs: Job[]
   quotations: Quotation[]
@@ -407,7 +423,22 @@ const seedState: AppState = {
     { id: 'c-1', customerId: 'AS-CUS-2026-001', fullName: 'Oakridge Apartments', type: 'Commercial', contactPerson: 'Megan Smith', phone: '+27 31 555 1001', email: 'manager@oakridge.co.za', address: '18 Wilger Road', suburb: 'Morningside', city: 'Durban', province: 'KwaZulu-Natal', postalCode: '4001', notes: 'Requires quarterly maintenance review.', dateAdded: '2026-01-11' },
     { id: 'c-2', customerId: 'AS-CUS-2026-002', fullName: 'Aiden van Dyk', type: 'Residential', contactPerson: 'Aiden van Dyk', phone: '+27 82 555 2002', email: 'aiden@gmail.com', address: '42 Sunset Avenue', suburb: 'Berea', city: 'Durban', province: 'KwaZulu-Natal', postalCode: '4007', notes: 'Installing smart monitoring solution.', dateAdded: '2026-02-15' },
     { id: 'c-3', customerId: 'AS-CUS-2026-003', fullName: 'North Beach Retail Park', type: 'Commercial', contactPerson: 'Riaan Peters', phone: '+27 31 555 3003', email: 'ops@northbeachretail.co.za', address: '71 Marine Parade', suburb: 'North Beach', city: 'Durban', province: 'KwaZulu-Natal', postalCode: '4056', notes: 'Multi-site coverage with access control.', dateAdded: '2026-03-06' },
+    { id: 'c-blue-horizon', customerId: 'AS-CUS-BLUE-HORIZON', fullName: 'Blue Horizon', type: 'Commercial', contactPerson: '', phone: '', email: '', address: '', suburb: '', city: '', province: '', postalCode: '', notes: '', dateAdded: '2026-12-15' },
   ],
+  customerBlocks: [1, 2, 3, 4, 5].map((blockNumber) => ({
+    id: `blue-horizon-block-${blockNumber}`,
+    customerId: 'c-blue-horizon',
+    blockNumber,
+    contactPerson: '',
+    phone: '',
+    email: '',
+    address: '',
+    suburb: '',
+    city: '',
+    province: '',
+    postalCode: '',
+    notes: '',
+  })),
   equipment: [
     { id: 'e-1', equipmentId: 'AS-EQ-2026-001', customerId: 'c-1', installationAddress: '18 Wilger Road', category: 'CCTV cameras', manufacturer: 'Hikvision', model: 'DS-2CD2387G2-LU', serialNumber: 'HIK-001234', quantity: 8, installationDate: '2026-01-12', warrantyExpiry: '2028-01-12', condition: 'Good', status: 'Active', technician: 'Sibusiso Khumalo', notes: 'Main entrance and loading bay monitoring.' },
     { id: 'e-2', equipmentId: 'AS-EQ-2026-002', customerId: 'c-2', installationAddress: '42 Sunset Avenue', category: 'Ajax alarm systems', manufacturer: 'Ajax', model: 'Hub 2', serialNumber: 'AJX-77821', quantity: 1, installationDate: '2026-02-20', warrantyExpiry: '2027-02-20', condition: 'Good', status: 'Active', technician: 'Sibusiso Khumalo', notes: 'Motion and door sensors installed.' },
@@ -583,9 +614,19 @@ const loadState = (): AppState => {
 
   try {
     const savedState = JSON.parse(stored) as Partial<AppState>
+    const savedCustomers = savedState.customers ?? seedState.customers
+    const blueHorizon = savedCustomers.find((customer) => customer.fullName.trim().toLocaleLowerCase() === 'blue horizon')
+    const blueHorizonSeed = seedState.customers.find((customer) => customer.id === 'c-blue-horizon')
+    const customers = blueHorizon || !blueHorizonSeed ? savedCustomers : [...savedCustomers, blueHorizonSeed]
+    const defaultCustomerBlocks = seedState.customerBlocks.map((block) => ({
+      ...block,
+      customerId: blueHorizon?.id ?? blueHorizonSeed?.id ?? block.customerId,
+    }))
     return {
       ...seedState,
       ...savedState,
+      customers,
+      customerBlocks: savedState.customerBlocks ?? defaultCustomerBlocks,
       jobs: (savedState.jobs ?? seedState.jobs).map((job) => ({
         ...job,
         createdDate: job.createdDate ?? '',
@@ -662,6 +703,21 @@ const mapCustomerRecord = (record: SupabaseRow): Customer => ({
   postalCode: stringField(record, 'postal_code'),
   notes: stringField(record, 'notes'),
   dateAdded: dateField(record, 'date_added') || dateField(record, 'created_at'),
+})
+
+const mapCustomerBlockRecord = (record: SupabaseRow): CustomerBlock => ({
+  id: stringField(record, 'id'),
+  customerId: stringField(record, 'customer_id'),
+  blockNumber: numberField(record, 'block_number'),
+  contactPerson: stringField(record, 'contact_person'),
+  phone: stringField(record, 'phone'),
+  email: stringField(record, 'email'),
+  address: stringField(record, 'address'),
+  suburb: stringField(record, 'suburb'),
+  city: stringField(record, 'city'),
+  province: stringField(record, 'province'),
+  postalCode: stringField(record, 'postal_code'),
+  notes: stringField(record, 'notes'),
 })
 
 const mapJobExpenseRecord = (record: SupabaseRow): JobExpense => ({
@@ -806,6 +862,7 @@ const mapSupabaseAppState = (tables: Record<string, unknown>): AppState => {
       status: stringField(row, 'employment_status').toLowerCase() === 'inactive' ? 'inactive' : 'active',
     })),
     customers,
+    customerBlocks: rows('customer_blocks').map(mapCustomerBlockRecord),
     equipment: rows('equipment').map((row): Equipment => ({
       id: stringField(row, 'id'),
       equipmentId: stringField(row, 'equipment_id'),
@@ -862,11 +919,12 @@ const mapSupabaseAppState = (tables: Record<string, unknown>): AppState => {
   }
 }
 
-const loadSupabaseAppState = async (): Promise<AppState> => {
+const loadSupabaseAppState = async (): Promise<{ state: AppState; customerBlocksReady: boolean }> => {
   if (!supabase) throw new Error('Supabase is not configured.')
   const client = supabase
   const tableNames = ['profiles', 'customers', 'equipment', 'jobs', 'job_assignments', 'job_notes', 'quotations', 'quotation_items', 'maintenance_agreements', 'maintenance_visits', 'invoices', 'invoice_items', 'payments', 'job_expenses', 'staff', 'notifications', 'documents', 'company_settings', 'activity_logs']
-  const results = await Promise.all([
+  const [results, customerBlocksResult] = await Promise.all([
+    Promise.all([
     client.from('profiles').select('*'),
     client.from('customers').select('*'),
     client.from('equipment').select('*'),
@@ -886,6 +944,8 @@ const loadSupabaseAppState = async (): Promise<AppState> => {
     client.from('documents').select('*'),
     client.from('company_settings').select('*'),
     client.from('activity_logs').select('*'),
+    ]),
+    client.from('customer_blocks').select('*'),
   ])
   const failedResult = results.find((result) => result.error)
   if (failedResult?.error) {
@@ -893,9 +953,22 @@ const loadSupabaseAppState = async (): Promise<AppState> => {
     throw new Error(`${tableNames[failedIndex]}: ${failedResult.error.message}`)
   }
 
-  return mapSupabaseAppState(Object.fromEntries(
-    results.map((result, index) => [tableNames[index], result.data]),
-  ))
+  const blocksTableMissing = Boolean(
+    customerBlocksResult.error
+    && ['PGRST205', '42P01'].includes(customerBlocksResult.error.code ?? '')
+    && customerBlocksResult.error.message.includes('customer_blocks'),
+  )
+  if (customerBlocksResult.error && !blocksTableMissing) {
+    throw new Error(`customer_blocks: ${customerBlocksResult.error.message}`)
+  }
+
+  return {
+    state: mapSupabaseAppState(Object.fromEntries([
+      ...results.map((result, index) => [tableNames[index], result.data]),
+      ['customer_blocks', customerBlocksResult.data],
+    ])),
+    customerBlocksReady: !blocksTableMissing,
+  }
 }
 
 const AppStateContext = createContext<{
@@ -904,6 +977,8 @@ const AppStateContext = createContext<{
   authLoading: boolean
   dataLoading: boolean
   dataError: string
+  dataWarning: string
+  customerBlocksReady: boolean
   login: (email: string, password: string) => Promise<boolean>
   logout: () => Promise<void>
   refreshData: () => Promise<boolean>
@@ -917,6 +992,8 @@ function AppProvider({ children }: { children: ReactNode }) {
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured)
   const [dataLoading, setDataLoading] = useState(false)
   const [dataError, setDataError] = useState('')
+  const [dataWarning, setDataWarning] = useState('')
+  const [customerBlocksReady, setCustomerBlocksReady] = useState(true)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -976,8 +1053,12 @@ function AppProvider({ children }: { children: ReactNode }) {
 
     setDataLoading(true)
     setDataError('')
+    setDataWarning('')
     try {
-      setAppState(await loadSupabaseAppState())
+      const loaded = await loadSupabaseAppState()
+      setAppState(loaded.state)
+      setCustomerBlocksReady(loaded.customerBlocksReady)
+      setDataWarning(loaded.customerBlocksReady ? '' : 'Blue Horizon block profiles are not set up in Supabase yet. Run supabase/migrations/005_blue_horizon_blocks.sql to enable them.')
       setDataError('')
       return true
     } catch (loadError) {
@@ -1048,7 +1129,7 @@ function AppProvider({ children }: { children: ReactNode }) {
     setAppState((current) => updater(current))
   }, [])
 
-  const contextValue = { appState, session, authLoading, dataLoading, dataError, login, logout, refreshData, refreshSettings, updateState }
+  const contextValue = { appState, session, authLoading, dataLoading, dataError, dataWarning, customerBlocksReady, login, logout, refreshData, refreshSettings, updateState }
 
   return <AppStateContext.Provider value={contextValue}>{children}</AppStateContext.Provider>
 }
@@ -1109,7 +1190,7 @@ function RoleGuard({ roles: allowedRoles, children }: { roles: Role[]; children:
 }
 
 function AppLayout() {
-  const { session, appState, dataLoading, dataError, logout } = useAppContext()
+  const { session, appState, dataLoading, dataError, dataWarning, logout } = useAppContext()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [globalSearch, setGlobalSearch] = useState('')
@@ -1320,6 +1401,7 @@ function AppLayout() {
           <main className="dashboard-content p-4 md:p-6">
             {dataLoading && <div role="status" className="mb-4 rounded-xl border border-[#2C8D58]/30 bg-[#2C8D58]/10 px-4 py-3 text-sm text-[#163F2F]">Loading business records from Supabase...</div>}
             {dataError && <div role="alert" className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700">Supabase data could not be loaded: {dataError}</div>}
+            {dataWarning && <div role="status" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-50 px-4 py-3 text-sm text-amber-800">{dataWarning}</div>}
             <Outlet />
           </main>
         </div>
@@ -1801,6 +1883,8 @@ function CustomersPage() {
                   {!dataLoading && activeCustomers.length === 0 && <tr><td colSpan={5} className="py-6 text-center text-slate-500">No customers found.</td></tr>}
                 {activeCustomers.map((customer) => {
                   const customerJobs = appState.jobs.filter((job) => job.customer === customer.fullName)
+                  const isBlueHorizon = customer.fullName.trim().toLocaleLowerCase() === 'blue horizon'
+                    || appState.customerBlocks.some((block) => block.customerId === customer.id)
                   const customerInvoices = appState.invoices.filter((invoice) =>
                     invoice.customer === customer.fullName || customerJobs.some((job) => job.jobReference === invoice.jobReference),
                   )
@@ -1847,24 +1931,31 @@ function CustomersPage() {
                           postal_code: customer.postalCode,
                           notes: customer.notes,
                         }}
-                        onLocalSave={(values) => updateState((current) => ({
-                          ...current,
-                          customers: current.customers.map((item) => item.id === customer.id ? {
-                            ...item,
-                            customerId: values.customer_id,
-                            fullName: values.full_name,
-                            type: values.customer_type as CustomerType,
-                            contactPerson: values.contact_person,
-                            phone: values.phone,
-                            email: values.email,
-                            address: values.address,
-                            suburb: values.suburb,
-                            city: values.city,
-                            province: values.province,
-                            postalCode: values.postal_code,
-                            notes: values.notes,
-                          } : item),
-                        }))}
+                        onLocalSave={(values) => {
+                          const previousName = customer.fullName
+                          updateState((current) => ({
+                            ...current,
+                            customers: current.customers.map((item) => item.id === customer.id ? {
+                              ...item,
+                              customerId: values.customer_id.trim(),
+                              fullName: values.full_name.trim(),
+                              type: values.customer_type as CustomerType,
+                              contactPerson: values.contact_person.trim(),
+                              phone: values.phone.trim(),
+                              email: values.email.trim(),
+                              address: values.address.trim(),
+                              suburb: values.suburb.trim(),
+                              city: values.city.trim(),
+                              province: values.province.trim(),
+                              postalCode: values.postal_code.trim(),
+                              notes: values.notes.trim(),
+                            } : item),
+                            jobs: current.jobs.map((item) => item.customer === previousName ? { ...item, customer: values.full_name.trim() } : item),
+                            quotations: current.quotations.map((item) => item.customer === previousName ? { ...item, customer: values.full_name.trim() } : item),
+                            invoices: current.invoices.map((item) => item.customer === previousName ? { ...item, customer: values.full_name.trim() } : item),
+                            maintenance: current.maintenance.map((item) => item.customer === previousName ? { ...item, customer: values.full_name.trim() } : item),
+                          }))
+                        }}
                         onLocalDelete={() => updateState((current) => ({ ...current, customers: current.customers.filter((item) => item.id !== customer.id) }))}
                       />
                     </td>
@@ -1872,6 +1963,12 @@ function CustomersPage() {
                   {selectedCustomerId === customer.id && (
                     <tr className="border-b border-slate-200 bg-slate-50">
                       <td colSpan={5} className="p-4">
+                        {isBlueHorizon && (
+                          <CustomerBlocksPanel
+                            customer={customer}
+                            blocks={appState.customerBlocks.filter((block) => block.customerId === customer.id)}
+                          />
+                        )}
                         <div className="grid gap-5 lg:grid-cols-2">
                           <section>
                             <h3 className="font-semibold text-slate-900">Jobs ({customerJobs.length})</h3>
@@ -1937,6 +2034,172 @@ function CustomersPage() {
           </div>
       </Panel>
     </div>
+  )
+}
+
+function CustomerBlocksPanel({ customer, blocks }: { customer: Customer; blocks: CustomerBlock[] }) {
+  const { updateState, customerBlocksReady } = useAppContext()
+  const [selectedBlockNumber, setSelectedBlockNumber] = useState(1)
+  const selectedBlock = blocks.find((block) => block.blockNumber === selectedBlockNumber)
+  const getBlockForm = (block?: CustomerBlock) => ({
+    contactPerson: block?.contactPerson || customer.contactPerson,
+    phone: block?.phone || customer.phone,
+    email: block?.email || customer.email,
+    address: block?.address || customer.address,
+    suburb: block?.suburb || customer.suburb,
+    city: block?.city || customer.city,
+    province: block?.province || customer.province,
+    postalCode: block?.postalCode || customer.postalCode,
+    notes: block?.notes || customer.notes,
+  })
+  const [form, setForm] = useState(() => getBlockForm(selectedBlock))
+  const [editing, setEditing] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const saveBlock = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setError('')
+    setIsSaving(true)
+    const values = {
+      contactPerson: form.contactPerson.trim(),
+      phone: form.phone.trim(),
+      email: form.email.trim(),
+      address: form.address.trim(),
+      suburb: form.suburb.trim(),
+      city: form.city.trim(),
+      province: form.province.trim(),
+      postalCode: form.postalCode.trim(),
+      notes: form.notes.trim(),
+    }
+    try {
+      let savedBlock: CustomerBlock = {
+        id: selectedBlock?.id ?? `local-blue-horizon-block-${selectedBlockNumber}`,
+        customerId: customer.id,
+        blockNumber: selectedBlockNumber,
+        ...values,
+      }
+
+      if (isSupabaseConfigured && supabase) {
+        const { data, error: saveError } = await supabase
+          .from('customer_blocks')
+          .upsert({
+            customer_id: customer.id,
+            block_number: selectedBlockNumber,
+            contact_person: values.contactPerson || null,
+            phone: values.phone || null,
+            email: values.email || null,
+            address: values.address || null,
+            suburb: values.suburb || null,
+            city: values.city || null,
+            province: values.province || null,
+            postal_code: values.postalCode || null,
+            notes: values.notes || null,
+            updated_at: new Date().toISOString(),
+          }, { onConflict: 'customer_id,block_number' })
+          .select('*')
+          .single()
+        if (saveError) throw new Error(saveError.message)
+        if (!data) throw new Error('Supabase returned no saved block details.')
+        savedBlock = mapCustomerBlockRecord(data)
+      }
+
+      updateState((current) => ({
+        ...current,
+        customerBlocks: [
+          ...current.customerBlocks.filter((block) =>
+            block.customerId !== customer.id || block.blockNumber !== selectedBlockNumber,
+          ),
+          savedBlock,
+        ],
+      }))
+      setEditing(false)
+    } catch (saveError) {
+      setError(`Could not save Block ${selectedBlockNumber}: ${saveError instanceof Error ? saveError.message : 'Unexpected error.'}`)
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const detailFields: Array<{ key: keyof typeof form; label: string }> = [
+    { key: 'contactPerson', label: 'Contact person' },
+    { key: 'phone', label: 'Phone' },
+    { key: 'email', label: 'Email' },
+    { key: 'address', label: 'Address' },
+    { key: 'suburb', label: 'Suburb' },
+    { key: 'city', label: 'City' },
+    { key: 'province', label: 'Province' },
+    { key: 'postalCode', label: 'Postal code' },
+    { key: 'notes', label: 'Notes' },
+  ]
+
+  return (
+    <section className="mb-5 rounded-2xl border border-[#2C8D58]/30 bg-white p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-semibold text-slate-900">Blue Horizon · block details</h3>
+          <p className="mt-1 text-sm text-slate-500">Choose a block to view or update its contact and site information. Empty block fields use the main customer details.</p>
+        </div>
+      </div>
+      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Select Blue Horizon block">
+        {[1, 2, 3, 4, 5].map((blockNumber) => (
+          <button
+            key={blockNumber}
+            type="button"
+            aria-pressed={selectedBlockNumber === blockNumber}
+            onClick={() => {
+              setForm(getBlockForm(blocks.find((block) => block.blockNumber === blockNumber)))
+              setSelectedBlockNumber(blockNumber)
+              setEditing(false)
+              setError('')
+            }}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${selectedBlockNumber === blockNumber ? 'bg-[#163F2F] text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
+          >
+            Block {blockNumber}
+          </button>
+        ))}
+      </div>
+      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-semibold text-slate-900">Block {selectedBlockNumber}</h4>
+          {!customerBlocksReady && <p className="text-sm text-amber-800">Apply migration 005 to save block-specific details.</p>}
+          {customerBlocksReady && !editing && (
+            <button type="button" onClick={() => setEditing(true)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700">
+              Edit block details
+            </button>
+          )}
+        </div>
+        {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+        {editing && customerBlocksReady ? (
+          <form onSubmit={saveBlock} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {detailFields.map(({ key, label }) => (
+                <Field key={key} label={label}>
+                  {key === 'notes' ? (
+                    <textarea value={form[key]} onChange={(event) => setForm((current) => ({ ...current, [key]: event.target.value }))} className="input min-h-20" />
+                  ) : (
+                    <input type={key === 'email' ? 'email' : 'text'} value={form[key]} onChange={(event) => setForm((current) => ({ ...current, [key]: event.target.value }))} className="input" />
+                  )}
+                </Field>
+              ))}
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => setEditing(false)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700">Cancel</button>
+              <button type="submit" disabled={isSaving} className="rounded-lg bg-[#163F2F] px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{isSaving ? 'Saving...' : 'Save block details'}</button>
+            </div>
+          </form>
+        ) : (
+          <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {detailFields.map(({ key, label }) => (
+              <div key={key} className={key === 'notes' ? 'sm:col-span-2 lg:col-span-3' : ''}>
+                <dt className="text-xs font-medium text-slate-500">{label}</dt>
+                <dd className="mt-1 whitespace-pre-wrap text-sm text-slate-900">{form[key] || 'Not provided'}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -2963,6 +3226,7 @@ function JobsPage() {
   const dateFilter = searchParams.get('date') ?? ''
   const navigationState = location.state as { selectedJobId?: string } | null
   const expandedJobId = routeJobId ?? navigationState?.selectedJobId ?? searchParams.get('jobId') ?? ''
+  const isFullScreenJob = Boolean(expandedJobId)
   const statusFilter = searchParams.get('status') ?? ''
   const [creating, setCreating] = useState(false)
   const customerOptions = [{ value: '', label: 'Select customer' }, ...appState.customers.map((customer) => ({ value: customer.id, label: customer.fullName }))]
@@ -2979,15 +3243,18 @@ function JobsPage() {
           : appState.jobs
 
   useEffect(() => {
-    if (!expandedJobId) return
-    const frame = window.requestAnimationFrame(() => {
-      document.querySelector(`[data-job-id="${CSS.escape(expandedJobId)}"]`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'start',
-      })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [expandedJobId])
+    if (!isFullScreenJob) return
+    const previousOverflow = document.body.style.overflow
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') navigate('/jobs')
+    }
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [isFullScreenJob, navigate])
 
   const saveJob = async (values: Record<string, string>) => {
     const jobReference = createReference('AS-J')
@@ -3037,15 +3304,167 @@ function JobsPage() {
     updateState((current) => ({ ...current, jobs: [job, ...current.jobs] }))
   }
 
+  const createDayJobsPdf = () => {
+    if (!dateFilter || !jobsToShow.length) return
+
+    const doc = new jsPDF()
+    const margin = 14
+    const pageWidth = doc.internal.pageSize.getWidth()
+    const pageHeight = doc.internal.pageSize.getHeight()
+    const contentWidth = pageWidth - margin * 2
+    let y = 20
+
+    const ensureSpace = (height: number) => {
+      if (y + height > pageHeight - 16) {
+        doc.addPage()
+        y = 18
+      }
+    }
+
+    const addSection = (title: string) => {
+      ensureSpace(12)
+      doc.setFillColor(37, 131, 72)
+      doc.rect(margin, y, contentWidth, 7, 'F')
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9)
+      doc.setTextColor(255, 255, 255)
+      doc.text(title, margin + 3, y + 4.8)
+      doc.setTextColor(39, 47, 51)
+      y += 11
+    }
+
+    const addDetail = (label: string, value: string | number) => {
+      const printableValue = value === '' ? 'Not recorded' : String(value)
+      const lines = doc.splitTextToSize(`${label}: ${printableValue}`, contentWidth)
+      const lineHeight = 5
+      ensureSpace(lines.length * lineHeight + 2)
+      doc.setFont('helvetica', 'normal')
+      doc.setFontSize(9)
+      doc.text(lines, margin, y)
+      y += lines.length * lineHeight + 2
+    }
+
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(17)
+    doc.setTextColor(39, 47, 51)
+    doc.text('DAILY JOB REPORT', margin, y)
+    y += 8
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(10)
+    doc.text(`Jobs recorded on ${dateFilter} · Prepared ${format(new Date(), 'dd MMM yyyy')}`, margin, y)
+    y += 10
+
+    jobsToShow.forEach((job, index) => {
+      if (index > 0) y += 4
+      addSection(`${job.jobReference} · ${job.customer || 'No customer recorded'}`)
+      addDetail('Category', job.category)
+      addDetail('Status', job.status)
+      addDetail('Priority', job.priority)
+      addDetail('Description', job.description)
+      addDetail('Created date', job.createdDate)
+      addDetail('Scheduled date / time', [job.scheduledDate, job.scheduledTime].filter(Boolean).join(' ') || 'Not set')
+      addDetail('Completion date', job.completionDate)
+      addDetail('Site address', job.siteAddress)
+      addDetail('Assigned technician', job.assignedTechnician)
+      addDetail('Equipment', job.equipment)
+      addDetail('Customer instructions', job.customerInstructions)
+      addDetail('Internal notes', job.internalNotes)
+      const customer = appState.customers.find((item) => item.fullName === job.customer)
+      addSection('Customer contact')
+      addDetail('Customer type', customer?.type ?? 'Not recorded')
+      addDetail('Contact person', customer?.contactPerson ?? 'Not recorded')
+      addDetail('Phone', customer?.phone ?? 'Not recorded')
+      addDetail('Email', customer?.email ?? 'Not recorded')
+      addDetail('Customer address', [customer?.address, customer?.suburb, customer?.city, customer?.province, customer?.postalCode].filter(Boolean).join(', '))
+      addDetail('Customer notes', customer?.notes ?? 'Not recorded')
+
+      const invoices = appState.invoices.filter((invoice) =>
+        invoice.jobReference === job.jobReference && !['Cancelled', 'Draft'].includes(invoice.status),
+      )
+      const invoiceIds = new Set(invoices.map((invoice) => invoice.id))
+      const payments = appState.payments.filter((payment) => invoiceIds.has(payment.invoiceId))
+      const expenses = appState.expenses
+        .filter((expense) => expense.jobId === job.id)
+        .sort((a, b) => a.expenseDate.localeCompare(b.expenseDate))
+      const billedRevenue = invoices.reduce((sum, invoice) => sum + invoice.subtotal, 0)
+      const cashReceived = payments.reduce((sum, payment) => sum + payment.amount, 0)
+      const expenseTotal = expenses.reduce((sum, expense) => sum + expense.amount, 0)
+
+      addSection('Financial summary')
+      addDetail('Billed revenue (ex VAT)', formatCurrency(billedRevenue))
+      addDetail('Cash received', formatCurrency(cashReceived))
+      addDetail('Expenses (including VAT)', formatCurrency(expenseTotal))
+      addDetail('Billed net profit', formatCurrency(billedRevenue - expenseTotal))
+
+      addSection(`Invoices (${invoices.length})`)
+      if (invoices.length) {
+        invoices.forEach((invoice) => {
+          addDetail(
+            `${invoice.invoiceReference} · ${invoice.status}`,
+            `Date ${invoice.invoiceDate || 'not set'} · Due ${invoice.dueDate || 'not set'} · Subtotal ${formatCurrency(invoice.subtotal)} · VAT ${formatCurrency(invoice.vat)} · Total ${formatCurrency(invoice.total)} · Paid ${formatCurrency(invoice.amountPaid)} · Outstanding ${formatCurrency(invoice.outstandingBalance)}`,
+          )
+        })
+      } else {
+        addDetail('Invoices', 'None recorded')
+      }
+
+      addSection(`Payments (${payments.length})`)
+      if (payments.length) {
+        payments.forEach((payment) => {
+          addDetail(
+            `${payment.paymentDate} · ${formatCurrency(payment.amount)}`,
+            [payment.paymentMethod, payment.reference, payment.notes].filter(Boolean).join(' · ') || 'No additional details',
+          )
+        })
+      } else {
+        addDetail('Payments', 'None recorded')
+      }
+
+      addSection(`Expense items (${expenses.length})`)
+      if (expenses.length) {
+        expenses.forEach((expense) => {
+          addDetail(
+            `${expense.expenseDate} · ${expense.category}`,
+            `${expense.description || 'No description'} · Ex VAT ${formatCurrency(expense.subtotal)} · VAT ${formatCurrency(expense.vat)} · Total ${formatCurrency(expense.amount)}`,
+          )
+        })
+      } else {
+        addDetail('Expenses', 'None recorded')
+      }
+    })
+
+    for (let page = 1; page <= doc.getNumberOfPages(); page += 1) {
+      doc.setPage(page)
+      doc.setFont('helvetica', 'normal')
+      doc.setFontSize(8)
+      doc.setTextColor(130, 139, 133)
+      doc.text(`Daily job report · ${dateFilter} · Page ${page} of ${doc.getNumberOfPages()}`, pageWidth - margin, pageHeight - 8, { align: 'right' })
+    }
+
+    doc.save(`daily-job-report-${dateFilter}.pdf`)
+  }
+
   return (
-    <div className="space-y-6">
-      {expandedJobId ? (
-        <SectionToolbar
-          title={jobsToShow[0] ? `Job ${jobsToShow[0].jobReference}` : 'Selected job'}
-          buttonLabel="Show all jobs"
-          onAction={() => navigate('/jobs')}
-        />
-      ) : (
+    <div
+      role={isFullScreenJob ? 'dialog' : undefined}
+      aria-modal={isFullScreenJob ? true : undefined}
+      aria-labelledby={isFullScreenJob ? 'job-fullscreen-title' : undefined}
+      className={isFullScreenJob ? 'fixed inset-0 z-[60] overflow-y-auto bg-slate-100 p-4 md:p-8' : 'space-y-6'}
+    >
+      {isFullScreenJob && (
+        <div className="sticky top-0 z-10 -mx-4 -mt-4 mb-6 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-4 shadow-sm md:-mx-8 md:-mt-8 md:px-8">
+          <div className="min-w-0">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Full-screen job details</p>
+            <h1 id="job-fullscreen-title" className="truncate text-lg font-semibold text-slate-900">{jobsToShow[0] ? jobsToShow[0].jobReference : 'Job not found'}</h1>
+          </div>
+          <button type="button" onClick={() => navigate('/jobs')} className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+            <X size={16} aria-hidden="true" />
+            Close
+          </button>
+        </div>
+      )}
+      <div className={isFullScreenJob ? 'mx-auto max-w-7xl space-y-6' : 'space-y-6'}>
+      {!isFullScreenJob && (
         <>
           <SectionToolbar title="Job management" buttonLabel="Create job" onAction={() => setCreating(true)} />
           <p className="text-sm text-slate-500">Select a job reference to view its details and read-only expense summary.</p>
@@ -3064,7 +3483,12 @@ function JobsPage() {
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
             />
           </div>
-          {dateFilter && <button type="button" className="text-sm font-medium text-[#163F2F]" onClick={() => navigate('/jobs')}>Show all jobs</button>}
+          {dateFilter && (
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" disabled={!jobsToShow.length} onClick={createDayJobsPdf} className="rounded-xl bg-[#163F2F] px-4 py-2.5 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">Create day PDF</button>
+              <button type="button" className="text-sm font-medium text-[#163F2F]" onClick={() => navigate('/jobs')}>Show all jobs</button>
+            </div>
+          )}
         </div>
         )}
         {!expandedJobId && dateFilter && <p className="mb-4 text-sm text-slate-600">Showing jobs recorded on {dateFilter}.</p>}
@@ -3072,6 +3496,15 @@ function JobsPage() {
           {jobsToShow.map((job) => {
             const customer = appState.customers.find((item) => item.fullName === job.customer)
             const isExpanded = expandedJobId === job.id
+            const jobInvoices = appState.invoices.filter((invoice) =>
+              invoice.jobReference === job.jobReference && !['Cancelled', 'Draft'].includes(invoice.status),
+            )
+            const invoiceIds = new Set(jobInvoices.map((invoice) => invoice.id))
+            const jobPayments = appState.payments.filter((payment) => invoiceIds.has(payment.invoiceId))
+            const jobExpenses = appState.expenses.filter((expense) => expense.jobId === job.id)
+            const billedRevenue = jobInvoices.reduce((sum, invoice) => sum + invoice.subtotal, 0)
+            const cashReceived = jobPayments.reduce((sum, payment) => sum + payment.amount, 0)
+            const expensesTotal = jobExpenses.reduce((sum, expense) => sum + expense.amount, 0)
 
             return (
             <div
@@ -3152,6 +3585,18 @@ function JobsPage() {
                     updateState={updateState}
                     refreshData={refreshData}
                   />
+                  {session && ['ADMIN', 'OFFICE_ADMIN'].includes(session.role) && (
+                    <section className="job-detail-section">
+                      <h3 className="job-section-title">Profit & expenses</h3>
+                      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <div className="job-info-item"><span>Billed revenue (ex VAT)</span><strong>{formatCurrency(billedRevenue)}</strong></div>
+                        <div className="job-info-item"><span>Cash received</span><strong>{formatCurrency(cashReceived)}</strong></div>
+                        <div className="job-info-item"><span>Expenses (incl. VAT)</span><strong>{formatCurrency(expensesTotal)}</strong></div>
+                        <div className="job-info-item"><span>Billed net profit</span><strong>{formatCurrency(billedRevenue - expensesTotal)}</strong></div>
+                      </div>
+                      <p className="mt-2 text-xs text-slate-500">Profit is billed revenue excluding VAT minus job expenses including VAT.</p>
+                    </section>
+                  )}
                 </div>
               )}
               {isExpanded && session && ['ADMIN', 'OFFICE_ADMIN'].includes(session.role) && <JobExpenseSheet key={job.id} job={job} />}
@@ -3244,6 +3689,7 @@ function JobsPage() {
           ]}
         />
       )}
+      </div>
     </div>
   )
 }
