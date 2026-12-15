@@ -62,6 +62,8 @@ interface CustomerBlock {
   id: string
   customerId: string
   blockNumber: number
+  locationLabel?: string
+  sourceCustomerName?: string
   contactPerson: string
   phone: string
   email: string
@@ -626,7 +628,10 @@ const loadState = (): AppState => {
       ...seedState,
       ...savedState,
       customers,
-      customerBlocks: savedState.customerBlocks ?? defaultCustomerBlocks,
+      customerBlocks: consolidateBlueHorizonBlocks(
+        customers,
+        savedState.customerBlocks ?? defaultCustomerBlocks,
+      ),
       jobs: (savedState.jobs ?? seedState.jobs).map((job) => ({
         ...job,
         createdDate: job.createdDate ?? '',
@@ -719,6 +724,53 @@ const mapCustomerBlockRecord = (record: SupabaseRow): CustomerBlock => ({
   postalCode: stringField(record, 'postal_code'),
   notes: stringField(record, 'notes'),
 })
+
+const consolidateBlueHorizonBlocks = (customers: Customer[], existingBlocks: CustomerBlock[]) => {
+  const canonical = customers.find((customer) => customer.fullName.trim().toLocaleLowerCase() === 'blue horizon')
+  if (!canonical) return existingBlocks
+
+  const merged = existingBlocks.filter((block) => block.customerId !== canonical.id)
+  const canonicalBlocks = new Map(
+    existingBlocks
+      .filter((block) => block.customerId === canonical.id)
+      .map((block) => [block.blockNumber, block]),
+  )
+
+  customers.forEach((customer) => {
+    const match = customer.fullName.match(/^blue\s+horizon\s+block\s*(\d+)(?:\s*(.*))$/i)
+    if (!match) return
+
+    const blockNumber = Number(match[1])
+    if (!Number.isInteger(blockNumber) || blockNumber < 1 || blockNumber > 5) return
+
+    const suffix = match[2]?.trim()
+    const baseBlock = canonicalBlocks.get(blockNumber)
+    const block: CustomerBlock = {
+      id: baseBlock?.id ?? customer.id,
+      customerId: canonical.id,
+      blockNumber,
+      locationLabel: suffix ? `Block ${blockNumber} ${suffix}` : `Block ${blockNumber}`,
+      sourceCustomerName: customer.fullName,
+      contactPerson: customer.contactPerson,
+      phone: customer.phone,
+      email: customer.email,
+      address: customer.address,
+      suburb: customer.suburb,
+      city: customer.city,
+      province: customer.province,
+      postalCode: customer.postalCode,
+      notes: customer.notes,
+    }
+
+    const blockIndex = merged.findIndex((item) =>
+      item.customerId === canonical.id && item.blockNumber === blockNumber && item.locationLabel === block.locationLabel,
+    )
+    if (blockIndex >= 0) merged[blockIndex] = block
+    else merged.push(block)
+  })
+
+  return merged
+}
 
 const mapJobExpenseRecord = (record: SupabaseRow): JobExpense => ({
   id: stringField(record, 'id'),
@@ -862,7 +914,10 @@ const mapSupabaseAppState = (tables: Record<string, unknown>): AppState => {
       status: stringField(row, 'employment_status').toLowerCase() === 'inactive' ? 'inactive' : 'active',
     })),
     customers,
-    customerBlocks: rows('customer_blocks').map(mapCustomerBlockRecord),
+    customerBlocks: consolidateBlueHorizonBlocks(
+      customers,
+      rows('customer_blocks').map(mapCustomerBlockRecord),
+    ),
     equipment: rows('equipment').map((row): Equipment => ({
       id: stringField(row, 'id'),
       equipmentId: stringField(row, 'equipment_id'),
@@ -1194,6 +1249,7 @@ function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [globalSearch, setGlobalSearch] = useState('')
+  const [searchCustomerId, setSearchCustomerId] = useState<string | null>(null)
   const location = useLocation()
   const navigate = useNavigate()
   const pageTitle = navItems.find((item) => item.to === location.pathname)?.label
@@ -1217,6 +1273,7 @@ function AppLayout() {
     }
 
     const customers = appState.customers
+      .filter((customer) => !customer.fullName.trim().toLocaleLowerCase().startsWith('blue horizon block'))
       .filter((customer) => [customer.fullName, customer.customerId, customer.phone, customer.email].some((value) => value.toLocaleLowerCase().includes(query)))
       .map((customer) => ({
         id: customer.id,
@@ -1246,6 +1303,20 @@ function AppLayout() {
 
     return [...customers, ...jobs, ...equipment].slice(0, 10)
   }, [appState.customers, appState.equipment, appState.jobs, globalSearch])
+  const openSearchResult = (result: GlobalSearchResult) => {
+    if (result.kind === 'Customer') {
+      setSearchCustomerId(result.id)
+      setGlobalSearch('')
+      return
+    }
+    if (result.kind === 'Job') {
+      navigate(`/jobs/${encodeURIComponent(result.id)}`, { state: { selectedJobId: result.id } })
+      setGlobalSearch('')
+      return
+    }
+    navigate(result.path)
+    setGlobalSearch('')
+  }
   const renderSearch = (mobile = false) => (
     <div className={`relative w-full ${mobile ? '' : 'max-w-sm'}`}>
       <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
@@ -1259,8 +1330,7 @@ function AppLayout() {
         onKeyDown={(event) => {
           if (event.key === 'Escape') setGlobalSearch('')
           if (event.key === 'Enter' && searchResults[0]) {
-            navigate(searchResults[0].path)
-            setGlobalSearch('')
+            openSearchResult(searchResults[0])
           }
         }}
       />
@@ -1276,10 +1346,7 @@ function AppLayout() {
               key={`${result.kind}-${result.id}`}
               type="button"
               className="flex w-full items-start justify-between gap-3 rounded-lg px-3 py-2 text-left hover:bg-slate-50"
-              onClick={() => {
-                navigate(result.path)
-                setGlobalSearch('')
-              }}
+              onClick={() => openSearchResult(result)}
             >
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium text-slate-900">{result.label}</span>
@@ -1405,6 +1472,120 @@ function AppLayout() {
             <Outlet />
           </main>
         </div>
+        {searchCustomerId && (
+          <SearchCustomerModal
+            customerId={searchCustomerId}
+            onClose={() => setSearchCustomerId(null)}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function SearchCustomerModal({ customerId, onClose }: { customerId: string; onClose: () => void }) {
+  const { appState } = useAppContext()
+  const navigate = useNavigate()
+  const customer = appState.customers.find((item) => item.id === customerId)
+
+  useEffect(() => {
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
+  }, [onClose])
+
+  if (!customer) return null
+
+  const isBlueHorizon = customer.fullName.trim().toLocaleLowerCase() === 'blue horizon'
+  if (isBlueHorizon) {
+    return (
+      <div
+        className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-6"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose()
+        }}
+      >
+        <div role="dialog" aria-modal="true" aria-label="Blue Horizon details" className="max-h-[92vh] w-full max-w-6xl overflow-y-auto">
+          <CustomerBlocksPanel
+            customer={customer}
+            blocks={appState.customerBlocks.filter((block) => block.customerId === customer.id)}
+            onClose={onClose}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  const customerJobs = appState.jobs.filter((job) => job.customer === customer.fullName)
+
+  return (
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-6"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <div role="dialog" aria-modal="true" aria-label={`${customer.fullName} details`} className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-slate-900">{customer.fullName}</h2>
+            <p className="text-sm text-slate-500">{customer.customerId} · {customer.type}</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50" aria-label="Close customer details">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <dl className="mt-5 grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            ['Contact person', customer.contactPerson],
+            ['Phone', customer.phone],
+            ['Email', customer.email],
+            ['Address', customer.address],
+            ['Suburb', customer.suburb],
+            ['City', customer.city],
+            ['Province', customer.province],
+            ['Postal code', customer.postalCode],
+            ['Notes', customer.notes],
+          ].map(([label, value]) => (
+            <div key={label} className={label === 'Notes' ? 'sm:col-span-2 lg:col-span-3' : ''}>
+              <dt className="text-xs font-medium text-slate-500">{label}</dt>
+              <dd className="mt-1 whitespace-pre-wrap text-sm text-slate-900">{value || 'Not provided'}</dd>
+            </div>
+          ))}
+        </dl>
+
+        <section className="mt-5">
+          <h3 className="font-semibold text-slate-900">Jobs ({customerJobs.length})</h3>
+          {customerJobs.length ? (
+            <div className="mt-2 space-y-2">
+              {customerJobs.map((job) => (
+                <button
+                  key={job.id}
+                  type="button"
+                  onClick={() => {
+                    onClose()
+                    navigate(`/jobs/${encodeURIComponent(job.id)}`, { state: { selectedJobId: job.id } })
+                  }}
+                  className="flex w-full items-start justify-between gap-3 rounded-xl border border-slate-200 p-3 text-left hover:border-[#2C8D58]"
+                >
+                  <span>
+                    <span className="block font-medium text-slate-900">{job.jobReference}</span>
+                    <span className="block text-xs text-slate-500">{job.category} · Scheduled {job.scheduledDate || 'not set'}</span>
+                    <span className="mt-1 block text-sm text-slate-600">{job.description}</span>
+                  </span>
+                  <span className={getStatusClass(job.status)}>{job.status}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-2 text-sm text-slate-500">No jobs recorded for this customer.</p>
+          )}
+        </section>
       </div>
     </div>
   )
@@ -2079,9 +2260,12 @@ function CustomersPage() {
 }
 
 function CustomerBlocksPanel({ customer, blocks, onClose }: { customer: Customer; blocks: CustomerBlock[]; onClose?: () => void }) {
-  const { updateState, customerBlocksReady } = useAppContext()
+  const { appState, updateState, customerBlocksReady } = useAppContext()
+  const navigate = useNavigate()
   const [selectedBlockNumber, setSelectedBlockNumber] = useState(1)
-  const selectedBlock = blocks.find((block) => block.blockNumber === selectedBlockNumber)
+  const selectedBlocks = blocks.filter((block) => block.blockNumber === selectedBlockNumber)
+  const [selectedLocationId, setSelectedLocationId] = useState(selectedBlocks[0]?.id ?? '')
+  const selectedBlock = selectedBlocks.find((block) => block.id === selectedLocationId) ?? selectedBlocks[0]
   const getBlockForm = (block?: CustomerBlock) => ({
     contactPerson: block?.contactPerson || customer.contactPerson,
     phone: block?.phone || customer.phone,
@@ -2118,6 +2302,7 @@ function CustomerBlocksPanel({ customer, blocks, onClose }: { customer: Customer
         id: selectedBlock?.id ?? `local-blue-horizon-block-${selectedBlockNumber}`,
         customerId: customer.id,
         blockNumber: selectedBlockNumber,
+        locationLabel: selectedBlock?.locationLabel,
         ...values,
       }
 
@@ -2203,8 +2388,10 @@ function CustomerBlocksPanel({ customer, blocks, onClose }: { customer: Customer
             aria-pressed={selectedBlockNumber === blockNumber}
             aria-expanded={selectedBlockNumber === blockNumber}
             onClick={() => {
-              setForm(getBlockForm(blocks.find((block) => block.blockNumber === blockNumber)))
+              const nextBlocks = blocks.filter((block) => block.blockNumber === blockNumber)
+              setForm(getBlockForm(nextBlocks[0]))
               setSelectedBlockNumber(blockNumber)
+              setSelectedLocationId(nextBlocks[0]?.id ?? '')
               setEditing(false)
               setError('')
             }}
@@ -2244,14 +2431,61 @@ function CustomerBlocksPanel({ customer, blocks, onClose }: { customer: Customer
             </div>
           </form>
         ) : (
-          <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {detailFields.map(({ key, label }) => (
-              <div key={key} className={key === 'notes' ? 'sm:col-span-2 lg:col-span-3' : ''}>
-                <dt className="text-xs font-medium text-slate-500">{label}</dt>
-                <dd className="mt-1 whitespace-pre-wrap text-sm text-slate-900">{form[key] || 'Not provided'}</dd>
-              </div>
-            ))}
-          </dl>
+          selectedBlocks.length ? (
+            <div className={selectedBlocks.length > 1 ? 'grid gap-3 lg:grid-cols-2' : 'space-y-3'}>
+              {selectedBlocks.map((block) => {
+                const locationForm = getBlockForm(block)
+                return (
+                  <section key={block.id} className="rounded-xl border border-blue-100 bg-white p-4">
+                    {block.locationLabel && (
+                      <h5 className="mb-3 border-b border-slate-100 pb-2 font-semibold text-blue-900">{block.locationLabel}</h5>
+                    )}
+                    <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {detailFields.map(({ key, label }) => (
+                        <div key={key} className={key === 'notes' ? 'sm:col-span-2 lg:col-span-3' : ''}>
+                          <dt className="text-xs font-medium text-slate-500">{label}</dt>
+                          <dd className="mt-1 whitespace-pre-wrap text-sm text-slate-900">{locationForm[key] || 'Not provided'}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {(() => {
+                      const blockJobs = appState.jobs.filter((job) =>
+                        job.customer === (block.sourceCustomerName || customer.fullName),
+                      )
+                      return (
+                        <div className="mt-4 border-t border-slate-100 pt-3">
+                          <h6 className="font-semibold text-slate-900">Jobs ({blockJobs.length})</h6>
+                          {blockJobs.length ? (
+                            <div className="mt-2 space-y-2">
+                              {blockJobs.map((job) => (
+                                <button
+                                  key={job.id}
+                                  type="button"
+                                  onClick={() => navigate(`/jobs/${encodeURIComponent(job.id)}`, { state: { selectedJobId: job.id } })}
+                                  className="flex w-full items-start justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left hover:border-blue-400"
+                                >
+                                  <span>
+                                    <span className="block font-medium text-slate-900">{job.jobReference}</span>
+                                    <span className="block text-xs text-slate-500">{job.category} · Scheduled {job.scheduledDate || 'not set'}</span>
+                                    <span className="mt-1 block text-sm text-slate-600">{job.description}</span>
+                                  </span>
+                                  <span className={getStatusClass(job.status)}>{job.status}</span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="mt-2 text-sm text-slate-500">No jobs recorded for this block.</p>
+                          )}
+                        </div>
+                      )
+                    })()}
+                  </section>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">No details have been recorded for Block {selectedBlockNumber}.</p>
+          )
         )}
       </div>
     </section>
